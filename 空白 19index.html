@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>动能 · Always</title>
+  
+  <script crossorigin src="https://cdn.bootcdn.net/ajax/libs/react/17.0.2/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdn.bootcdn.net/ajax/libs/react-dom/17.0.2/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.bootcdn.net/ajax/libs/babel-standalone/7.27.0/babel.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    html, body, #root { height: 100%; width: 100%; overflow: hidden; background: #f2f2f4; }
+    #root { font-size: 14px; display: flex; flex-direction: column; height: 100vh; width: 100%; max-width: 100%; margin: 0 auto; }
+    
+    @media (min-width: 600px) {
+      #root { max-width: 480px; border-left: 1px solid #ddd; border-right: 1px solid #ddd; box-shadow: 0 0 20px rgba(0,0,0,0.05); }
+    }
+
+    @keyframes slide-in { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    .animate-slide { animation: slide-in 0.3s ease-out; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.3); border-radius: 8px; }
+
+    @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-6px); } }
+    .animate-bounce { animation: bounce 1.2s infinite; }
+
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 50; display: flex; align-items: flex-end; justify-content: center; animation: fade-in 0.2s; }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+    
+    .slide-panel { background: #fff; width: 100%; max-width: 480px; border-radius: 20px 20px 0 0; padding: 20px; max-height: 80vh; overflow-y: auto; animation: slide-up 0.25s; }
+    @keyframes slide-up { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    .card-bubble { background: #eef2ff; border: 1px solid #d1d9ff; border-radius: 18px; padding: 12px 16px; max-width: 85%; align-self: flex-start; cursor: pointer; transition: all 0.1s; }
+    .card-bubble:active { opacity: 0.7; }
+
+    .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; margin-bottom: 16px; }
+    .calendar-day { padding: 8px 0; border-radius: 8px; font-size: 14px; color: #333; }
+    .calendar-day.weekend { color: #3478f6; font-weight: bold; }
+    .calendar-day.empty { pointer-events: none; }
+
+    /* ===== 开屏动画专属样式 ===== */
+    .splash-overlay {
+      position: absolute; inset: 0; z-index: 999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: #fafafa; transition: opacity 0.8s ease, transform 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .splash-exit {
+      opacity: 0; transform: translateY(-30px) scale(0.95); pointer-events: none;
+    }
+
+    .splash-title {
+      font-size: 44px; font-weight: 700; letter-spacing: 2px; color: #1a1a1a;
+      display: flex; gap: 2px;
+    }
+    .splash-title span {
+      display: inline-block; opacity: 0;
+      transform: translateY(30px) scale(0.8);
+      animation: letterPop 0.65s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+    }
+    .splash-title .dot { color: #3478f6; }
+
+    @keyframes letterPop {
+      0% { opacity: 0; transform: translateY(30px) scale(0.8); }
+      80% { opacity: 1; transform: translateY(-6px) scale(1.05); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .splash-sub {
+      margin-top: 16px; font-size: 13px; color: #999; opacity: 0;
+      animation: fadeIn 1s 0.8s forwards;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+    const MODELS = {
+      claude: {
+        id: "claude",
+        name: "Claude (Anthropic)",
+        apiBase: "https://api.anthropic.com/v1/messages",
+        headers: (key) => ({
+          "x-api-key": key,
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true"
+        }),
+        body: (model, messages, system) => ({
+          model: model || "claude-3-haiku-20240307",
+          max_tokens: 500,
+          system: system,
+          messages: messages
+        })
+      },
+      deepseek: {
+        id: "deepseek",
+        name: "DeepSeek (深度求索)",
+        apiBase: "https://api.deepseek.com/chat/completions",
+        headers: (key) => ({
+          "Authorization": `Bearer ${key}`,
+          "Content-Type": "application/json"
+        }),
+        body: (model, messages, system) => ({
+          model: model || "deepseek-chat",
+          max_tokens: 500,
+          messages: [{ role: "system", content: system }, ...messages]
+        })
+      }
+    };
+
+    function getDefaultData() {
+      return {
+        apiKey: "",
+        modelId: "claude",
+        modelName: "claude-3-haiku-20240307",
+        characters: [{ id: uid(), name: "沉舟", desc: "温柔、话不多但很稳。" }],
+        messagesByCharacter: {},
+        activeId: null,
+        settings: {
+          chatBg: "#ffffff",
+          showThoughtChain: false,
+          userProfile: { name: "我", avatar: null, bio: "我的个人简介" },
+          characterSettings: {}
+        },
+        journal: {}
+      };
+    }
+
+    function parseSpecialCard(fullText) {
+      const storyMatch = fullText.match(/<STORY\s+title="([^"]*)">([\s\S]*?)<\/STORY>/);
+      if (storyMatch) {
+        const card = { type: "story", title: storyMatch[1].trim() || "番外", content: storyMatch[2].trim() };
+        const extraText = fullText.replace(/<STORY\s+title="[^"]*">[\s\S]*?<\/STORY>/, '').trim();
+        return { card, extraText };
+      }
+      const htmlMatch = fullText.match(/<HTMLDOC\s+title="([^"]*)">([\s\S]*?)<\/HTMLDOC>/);
+      if (htmlMatch) {
+        const card = { type: "html", title: htmlMatch[1].trim() || "网页", content: htmlMatch[2].trim() };
+        const extraText = fullText.replace(/<HTMLDOC\s+title="[^"]*">[\s\S]*?<\/HTMLDOC>/, '').trim();
+        return { card, extraText };
+      }
+      return null;
+    }
+
+    function ChatApp() {
+      // ---- 开屏控制状态 ----
+      const [showSplash, setShowSplash] = useState(true);
+
+      const [data, setData] = useState(() => {
+        try {
+          const saved = localStorage.getItem('kinetic_full_diary');
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (!parsed.settings) parsed.settings = getDefaultData().settings;
+            if (!parsed.settings.userProfile) parsed.settings.userProfile = getDefaultData().settings.userProfile;
+            if (!parsed.settings.characterSettings) parsed.settings.characterSettings = {};
+            if (!parsed.journal) parsed.journal = {};
+            return parsed;
+          }
+        } catch (e) {}
+        return getDefaultData();
+      });
+
+      const [input, setInput] = useState("");
+      const [typing, setTyping] = useState(false);
+      const scrollRef = useRef(null);
+      const [view, setView] = useState("list");
+      const [showSettings, setShowSettings] = useState(false);
+      const [editCharId, setEditCharId] = useState(null);
+      const [viewingCard, setViewingCard] = useState(null);
+
+      const [editName, setEditName] = useState('');
+      const [editDesc, setEditDesc] = useState('');
+
+      const [showDiary, setShowDiary] = useState(false);
+      const [diaryDate, setDiaryDate] = useState(() => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+      });
+      const [diaryInput, setDiaryInput] = useState('');
+      const [calYear, setCalYear] = useState(new Date().getFullYear());
+      const [calMonth, setCalMonth] = useState(new Date().getMonth());
+
+      const activeChar = data.characters.find(c => c.id === data.activeId);
+      const activeMessages = data.activeId ? (data.messagesByCharacter[data.activeId] || []) : [];
+
+      useEffect(() => {
+        const char = data.characters.find(c => c.id === editCharId);
+        if (char) {
+          setEditName(char.name);
+          setEditDesc(char.desc);
+        }
+      }, [editCharId, data.characters]);
+
+      useEffect(() => { localStorage.setItem('kinetic_full_diary', JSON.stringify(data)); }, [data]);
+      useEffect(() => { if(scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [data.messagesByCharacter, typing]);
+
+      // ---- 开屏自动退出逻辑 ----
+      useEffect(() => {
+        if (showSplash) {
+          // 总长度：最后一个字母延迟 1.5s + 动画时长 0.65s = 2.15s，略微加一点余量
+          const timer = setTimeout(() => {
+            setShowSplash(false);
+          }, 2400);
+          return () => clearTimeout(timer);
+        }
+      }, [showSplash]);
+
+      const saveCharacter = (id, name, desc) => {
+        setData(prev => ({
+          ...prev,
+          characters: prev.characters.map(c => c.id === id ? { ...c, name, desc } : c)
+        }));
+        setEditCharId(null);
+      };
+
+      const sendMessage = async () => {
+        if (!input.trim() || !data.activeId || typing) return;
+        if (!data.apiKey) { alert("请先在设置里填写 API Key！"); return; }
+
+        const userMsg = { id: Date.now(), role: "user", text: input };
+        const newMsgList = [...activeMessages, userMsg];
+        
+        setData(prev => ({
+          ...prev,
+          messagesByCharacter: { ...prev.messagesByCharacter, [data.activeId]: newMsgList }
+        }));
+        setInput("");
+        setTyping(true);
+
+        try {
+          const currentModelConfig = MODELS[data.modelId];
+          if (!currentModelConfig) throw new Error("未知模型");
+
+          const history = newMsgList.slice(-12).map(m => ({ role: m.role, content: m.text }));
+          const systemPrompt = `你叫${activeChar?.name || "角色"}。${activeChar?.desc || "说话简短自然。"}\n当前真实时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`;
+
+          const payload = currentModelConfig.body(data.modelName, history, systemPrompt);
+
+          const response = await fetch(currentModelConfig.apiBase, {
+            method: "POST",
+            headers: currentModelConfig.headers(data.apiKey),
+            body: JSON.stringify(payload)
+          });
+
+          const res = await response.json();
+
+          let replyText = "";
+          let reasoningText = "";
+          
+          if (data.modelId === "claude") {
+            replyText = res?.content?.[0]?.text || "（未返回内容）";
+          } else if (data.modelId === "deepseek") {
+            replyText = res?.choices?.[0]?.message?.content || "（未返回内容）";
+            reasoningText = res?.choices?.[0]?.message?.reasoning_content || "";
+          }
+
+          if (replyText) {
+            const parsed = parseSpecialCard(replyText);
+            
+            if (parsed) {
+              const extraMsg = parsed.extraText ? [{ id: Date.now(), role: "assistant", text: parsed.extraText }] : [];
+              const cardMsg = [{ id: Date.now()+1, role: "assistant", cardType: parsed.card.type, cardTitle: parsed.card.title, cardContent: parsed.card.content }];
+              setData(prev => ({
+                ...prev,
+                messagesByCharacter: {
+                  ...prev.messagesByCharacter,
+                  [data.activeId]: [...(prev.messagesByCharacter[data.activeId] || []), ...extraMsg, ...cardMsg]
+                }
+              }));
+            } else {
+              const bubbles = replyText.split(/(?<=[。！？\n])/).filter(s => s.trim());
+              for(let i=0; i < (bubbles.length || 1); i++) {
+                await new Promise(r => setTimeout(r, 300));
+                setData(prev => ({
+                  ...prev,
+                  messagesByCharacter: {
+                    ...prev.messagesByCharacter,
+                    [data.activeId]: [...(prev.messagesByCharacter[data.activeId] || []), 
+                      { id: Date.now()+i, role: "assistant", text: bubbles[i] || replyText, reasoning: reasoningText }
+                    ]
+                  }
+                }));
+              }
+            }
+          }
+
+        } catch (e) {
+          setData(prev => ({
+            ...prev,
+            messagesByCharacter: {
+              ...prev.messagesByCharacter,
+              [data.activeId]: [...(prev.messagesByCharacter[data.activeId] || []), { id: Date.now(), role: "assistant", text: `（请求出错：${e.message || "请检查网络或Key"}）` }]
+            }
+          }));
+        } finally {
+          setTyping(false);
+        }
+      };
+
+      const createCharacter = () => {
+        const id = uid();
+        const newChar = { id, name: "新角色", desc: "描述一下" };
+        setData(prev => ({
+          ...prev,
+          characters: [...prev.characters, newChar],
+          messagesByCharacter: { ...prev.messagesByCharacter, [id]: [{ id: 1, role: "assistant", text: "嗨，我来了。" }] }
+        }));
+        setView("list");
+      };
+
+      const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
+      const getFirstDayOfMonth = (year, month) => new Date(year, month, 1).getDay();
+      const pad = (n) => String(n).padStart(2, '0');
+      const formatDate = (y, m, d) => `${y}-${pad(m+1)}-${pad(d)}`;
+
+      const saveJournal = () => {
+        if (diaryInput.trim()) {
+          setData(prev => ({
+            ...prev,
+            journal: { ...prev.journal, [diaryDate]: diaryInput.trim() }
+          }));
+        }
+        setShowDiary(false);
+      };
+
+      // ---- 渲染逻辑 ----
+      const word = "Always";
+      const letters = word.split('');
+
+      // 如果开屏还在显示，优先渲染开屏
+      if (showSplash) {
+        return (
+          <div className="splash-overlay">
+            <div className="splash-title">
+              {letters.map((char, index) => (
+                <span key={index} style={{ animationDelay: `${index * 0.1}s` }}>
+                  {char === 's' ? <span className="dot">s</span> : char}
+                </span>
+              ))}
+            </div>
+            <div className="splash-sub">把你的故事写进风里</div>
+          </div>
+        );
+      }
+
+      // ---- 主应用：列表页 ----
+      if (view === "list") {
+        return (
+          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#fff', position: 'relative' }}>
+            
+            {showSettings && (
+              <div className="modal-overlay" onClick={() => setShowSettings(false)}>
+                <div className="slide-panel" onClick={e => e.stopPropagation()}>
+                  <div style={{ display:'flex', justifyContent:'space-between', marginBottom:'20px', fontSize:'18px', fontWeight:'bold' }}>
+                    <span>全局设置</span>
+                    <button onClick={() => setShowSettings(false)} style={{ border:'none', background:'transparent', fontSize:'16px' }}>✕</button>
+                  </div>
+                  <div style={{ marginBottom:'16px' }}>
+                    <div style={{ fontSize:'13px', color:'#666', marginBottom:'4px' }}>选择模型</div>
+                    <select value={data.modelId} onChange={e => setData(prev => ({ ...prev, modelId: e.target.value }))} style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', marginBottom:'8px' }}>
+                      {Object.values(MODELS).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                    </select>
+                    <select value={data.modelName} onChange={e => setData(prev => ({ ...prev, modelName: e.target.value }))} style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', marginBottom:'8px' }}>
+                      <option value="claude-3-haiku-20240307">Claude 3 Haiku</option>
+                      <option value="claude-3-sonnet-20240229">Claude 3 Sonnet</option>
+                      <option value="deepseek-chat">DeepSeek V3</option>
+                      <option value="deepseek-reasoner">DeepSeek R1</option>
+                    </select>
+                    <input value={data.apiKey} onChange={e => setData(prev => ({ ...prev, apiKey: e.target.value }))} placeholder="填入当前模型的 API Key" style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px' }} />
+                  </div>
+                  <div style={{ marginBottom:'16px' }}>
+                    <div style={{ fontSize:'13px', color:'#666', marginBottom:'4px' }}>聊天背景</div>
+                    <div style={{ display:'flex', gap:'8px' }}>
+                      {['#ffffff', '#f2f2f4', '#e3edf7', '#fbe8ec'].map(color => (
+                        <div key={color} onClick={() => setData(prev => ({ ...prev, settings: { ...prev.settings, chatBg: color } }))} style={{ width:'36px', height:'36px', borderRadius:'50%', background:color, border: data.settings.chatBg === color ? '2px solid #3478f6' : '1px solid #ddd', cursor:'pointer' }} />
+                      ))}
+                    </div>
+                  </div>
+                  <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'12px 0', borderTop:'1px solid #eee' }}>
+                    <div>
+                      <div style={{ fontWeight:'500' }}>显示思考链</div>
+                      <div style={{ fontSize:'12px', color:'#888' }}>仅 DeepSeek R1 可用</div>
+                    </div>
+                    <label style={{ position:'relative', display:'inline-block', width:'48px', height:'28px' }}>
+                      <input type="checkbox" checked={data.settings.showThoughtChain} onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, showThoughtChain: e.target.checked } }))} style={{ opacity:0, width:0, height:0 }} />
+                      <span style={{ position:'absolute', inset:0, background: data.settings.showThoughtChain ? '#3478f6' : '#ccc', borderRadius:'14px', transition:'0.2s', cursor:'pointer' }}></span>
+                      <span style={{ position:'absolute', top:'3px', left: data.settings.showThoughtChain ? '22px' : '3px', width:'22px', height:'22px', background:'#fff', borderRadius:'50%', transition:'0.2s' }}></span>
+                    </label>
+                  </div>
+                  <div style={{ padding:'12px 0', borderTop:'1px solid #eee', marginBottom:'20px' }}>
+                    <div style={{ fontWeight:'500', marginBottom:'8px' }}>个人资料（AI 会知道你是谁）</div>
+                    <input value={data.settings.userProfile.name} onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, userProfile: { ...prev.settings.userProfile, name: e.target.value } } }))} placeholder="你的名字" style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', marginBottom:'8px' }} />
+                    <input value={data.settings.userProfile.bio} onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, userProfile: { ...prev.settings.userProfile, bio: e.target.value } } }))} placeholder="一段简短的个人介绍" style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px' }} />
+                  </div>
+                  <button onClick={() => setShowSettings(false)} style={{ width:'100%', padding:'12px', border:'none', background:'#3478f6', color:'#fff', borderRadius:'8px', fontWeight:'500' }}>保存设置</button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ padding: '16px', borderBottom: '1px solid #eee', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 'bold', fontSize: '18px' }}>选择角色</span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button onClick={() => setShowSettings(true)} style={{ border:'none', background:'transparent', fontSize:'20px', color:'#666' }}>⚙️</button>
+                <button onClick={() => setShowDiary(true)} style={{ border:'none', background:'transparent', fontSize:'20px', color:'#3478f6' }}>📖</button>
+                <button onClick={createCharacter} style={{ border:'none', background:'transparent', fontSize:'20px', color:'#3478f6' }}>+</button>
+              </div>
+            </div>
+
+            <div style={{ flex:1, overflowY:'auto', padding:'10px' }}>
+              {data.characters.map(ch => (
+                <div key={ch.id} onClick={() => { setData(prev => ({ ...prev, activeId: ch.id })); setView("chat"); }} style={{ padding:'15px', borderBottom:'1px solid #f0f0f0', cursor:'pointer', display:'flex', alignItems:'center', gap:'12px' }}>
+                  <div style={{ width:'44px', height:'44px', borderRadius:'50%', background:'#eef2ff', display:'flex', alignItems:'center', justifyContent:'center', fontWeight:'bold', color:'#6366f1' }}>{ch.name[0]}</div>
+                  <div style={{ flex:1 }}>
+                    <div style={{ fontWeight:'500' }}>{ch.name}</div>
+                    <div style={{ fontSize:'12px', color:'#888' }}>{ch.desc || "无描述"}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {showDiary && (
+              <div className="modal-overlay" onClick={() => setShowDiary(false)}>
+                <div className="slide-panel" onClick={e => e.stopPropagation()} style={{ padding:'20px', maxHeight:'90vh' }}>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                    <span style={{ fontSize:'18px', fontWeight:'bold' }}>📖 日常记录</span>
+                    <button onClick={() => setShowDiary(false)} style={{ border:'none', background:'transparent', fontSize:'16px' }}>✕</button>
+                  </div>
+
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'16px' }}>
+                    <button onClick={() => {
+                      const m = calMonth - 1;
+                      if (m < 0) { setCalMonth(11); setCalYear(calYear-1); } else setCalMonth(m);
+                    }} style={{ border:'none', background:'#f0f0f0', padding:'6px 12px', borderRadius:'6px' }}>‹</button>
+                    <span style={{ fontWeight:'500' }}>{calYear}年 {calMonth+1}月</span>
+                    <button onClick={() => {
+                      const m = calMonth + 1;
+                      if (m > 11) { setCalMonth(0); setCalYear(calYear+1); } else setCalMonth(m);
+                    }} style={{ border:'none', background:'#f0f0f0', padding:'6px 12px', borderRadius:'6px' }}>›</button>
+                  </div>
+
+                  <div className="calendar-grid">
+                    {['日','一','二','三','四','五','六'].map(d => <div key={d} style={{ fontSize:'12px', color:'#666' }}>{d}</div>)}
+                    {Array.from({ length: getFirstDayOfMonth(calYear, calMonth) }).map((_, i) => <div key={`empty-${i}`} className="calendar-day empty" />)}
+                    {Array.from({ length: getDaysInMonth(calYear, calMonth) }).map((_, i) => {
+                      const d = i + 1;
+                      const dateStr = formatDate(calYear, calMonth, d);
+                      const dow = new Date(calYear, calMonth, d).getDay();
+                      const isWeekend = dow === 0 || dow === 6;
+                      const hasEntry = data.journal[dateStr] !== undefined;
+                      return (
+                        <div key={dateStr} onClick={() => {
+                          setDiaryDate(dateStr);
+                          setDiaryInput(data.journal[dateStr] || '');
+                        }} className={`calendar-day ${isWeekend ? 'weekend' : ''}`} style={{ position:'relative', cursor:'pointer', background: diaryDate === dateStr ? '#3478f6' : 'transparent', color: diaryDate === dateStr ? '#fff' : (isWeekend ? '#3478f6' : '#333') }}>
+                          {d}
+                          {hasEntry && <div style={{ position:'absolute', bottom:'2px', left:'50%', transform:'translateX(-50%)', width:'4px', height:'4px', borderRadius:'50%', background:'#666' }} />}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ marginTop:'12px' }}>
+                    <div style={{ fontSize:'14px', fontWeight:'500', marginBottom:'8px' }}>{diaryDate}</div>
+                    <textarea value={diaryInput} onChange={e => setDiaryInput(e.target.value)} rows={6} placeholder="写下今天想记的事..." style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', resize:'none', fontSize:'14px', lineHeight:'1.6' }} />
+                    <button onClick={saveJournal} style={{ width:'100%', padding:'10px', border:'none', background:'#3478f6', color:'#fff', borderRadius:'8px', marginTop:'12px', fontWeight:'500' }}>保存今日记录</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      // ---- 主应用：聊天页 ----
+      if (view === "chat") {
+        const chatBg = data.settings.chatBg || '#ffffff';
+        return (
+          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: chatBg, position:'relative' }}>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid #eee', background: 'rgba(255,255,255,0.95)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <button onClick={() => setView("list")} style={{ border:'none', background:'transparent', display:'flex', alignItems:'center' }}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#666" strokeWidth="2"><path d="M15 18l-6-6 6-6"/></svg>
+                </button>
+                <span style={{ fontWeight: 'bold', fontSize: '16px' }}>{activeChar?.name}</span>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <span style={{ fontSize:'11px', color:'#888' }}>{Object.values(MODELS).find(m=>m.id===data.modelId)?.name}</span>
+                <button onClick={() => setEditCharId(activeChar.id)} style={{ border:'none', background:'transparent', fontSize:'16px', color:'#666' }}>✎</button>
+                <button onClick={() => setShowDiary(true)} style={{ border:'none', background:'transparent', fontSize:'20px', color:'#666' }}>📖</button>
+              </div>
+            </div>
+
+            <div ref={scrollRef} style={{ flex:1, overflowY:'auto', padding:'16px', display:'flex', flexDirection:'column', gap:'6px' }}>
+              {activeMessages.map((m) => {
+                if (m.cardType) {
+                  const isStory = m.cardType === "story";
+                  return (
+                    <div key={m.id} style={{ display:'flex', justifyContent:'flex-start', marginTop:'6px' }}>
+                      <div className="card-bubble" onClick={() => setViewingCard({ type: m.cardType, title: m.cardTitle, content: m.cardContent })}>
+                        <div style={{ display:'flex', alignItems:'center', gap:'10px' }}>
+                          <div style={{ background:'rgba(99,102,241,0.1)', padding:'6px', borderRadius:'8px', color:'#6366f1' }}>
+                            {isStory ? '📄' : '🌐'}
+                          </div>
+                          <div style={{ flex:1 }}>
+                            <div style={{ fontWeight:'500', fontSize:'14px' }}>{m.cardTitle}</div>
+                            <div style={{ fontSize:'12px', color:'#666' }}>{isStory ? "点击查看全文" : "点击渲染预览"}</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const showReasoning = m.reasoning && data.settings.showThoughtChain;
+                const isUser = m.role === "user";
+                return (
+                  <div key={m.id} style={{ display:'flex', flexDirection:'column', alignItems: isUser ? 'flex-end' : 'flex-start' }}>
+                    {showReasoning && (
+                      <div style={{ maxWidth:'85%', padding:'6px 12px', marginBottom:'4px', background:'rgba(0,0,0,0.04)', borderRadius:'12px', fontSize:'12px', color:'#888' }}>
+                        💭 {m.reasoning}
+                      </div>
+                    )}
+                    <div style={{ maxWidth:'85%', padding:'10px 16px', borderRadius:'18px', background: isUser ? '#3478f6' : '#e9e9eb', color: isUser ? '#fff' : '#000', borderBottomRightRadius: isUser ? '4px' : '18px', borderBottomLeftRadius: !isUser ? '4px' : '18px', animation: 'slide-in 0.25s ease-out' }}>
+                      {m.text}
+                    </div>
+                  </div>
+                );
+              })}
+              {typing && (
+                <div style={{ alignSelf:'flex-start', background:'#e9e9eb', borderRadius:'18px', borderBottomLeftRadius:'4px', padding:'12px 18px', display:'flex', gap:'4px' }}>
+                  <div style={{ width:'6px', height:'6px', borderRadius:'50%', background:'#666', animation:'bounce 1.2s infinite' }}></div>
+                  <div style={{ width:'6px', height:'6px', borderRadius:'50%', background:'#666', animation:'bounce 1.2s infinite 0.15s' }}></div>
+                  <div style={{ width:'6px', height:'6px', borderRadius:'50%', background:'#666', animation:'bounce 1.2s infinite 0.3s' }}></div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding:'10px 16px', borderTop:'1px solid #eee', background: '#fff', display:'flex', gap:'10px', alignItems:'center' }}>
+              <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key==='Enter' && sendMessage()} placeholder="发消息..." style={{ flex:1, padding:'8px 14px', borderRadius:'20px', border:'1px solid #ddd', outline:'none', fontSize:'15px' }} />
+              <button onClick={sendMessage} disabled={typing} style={{ background: typing ? '#ccc' : '#3478f6', border:'none', borderRadius:'50%', width:'36px', height:'36px', display:'flex', alignItems:'center', justifyContent:'center', color:'#fff' }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+              </button>
+            </div>
+
+            {editCharId && (
+              <div className="modal-overlay" onClick={() => setEditCharId(null)}>
+                <div className="slide-panel" onClick={e => e.stopPropagation()}>
+                  <div style={{ fontWeight:'bold', marginBottom:'16px', fontSize:'18px' }}>编辑角色设定</div>
+                  <label style={{ display:'block', fontSize:'13px', color:'#666', marginBottom:'4px' }}>名字</label>
+                  <input value={editName} onChange={e => setEditName(e.target.value)} style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', marginBottom:'12px' }} />
+                  <label style={{ display:'block', fontSize:'13px', color:'#666', marginBottom:'4px' }}>人设描述</label>
+                  <textarea value={editDesc} onChange={e => setEditDesc(e.target.value)} rows={4} style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', resize:'none', marginBottom:'20px' }} />
+                  <div style={{ display:'flex', gap:'10px' }}>
+                    <button onClick={() => setEditCharId(null)} style={{ flex:1, padding:'10px', border:'1px solid #ddd', background:'transparent', borderRadius:'8px' }}>取消</button>
+                    <button onClick={() => { saveCharacter(editCharId, editName, editDesc); setEditCharId(null); }} style={{ flex:1, padding:'10px', border:'none', background:'#3478f6', color:'#fff', borderRadius:'8px' }}>保存</button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {viewingCard && (
+              <div className="modal-overlay" onClick={() => setViewingCard(null)}>
+                <div className="slide-panel" onClick={e => e.stopPropagation()} style={{ maxHeight:'85vh' }}>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'16px' }}>
+                    <div style={{ fontWeight:'bold', fontSize:'18px' }}>{viewingCard.title}</div>
+                    <button onClick={() => setViewingCard(null)} style={{ border:'none', background:'transparent', fontSize:'18px' }}>✕</button>
+                  </div>
+                  {viewingCard.type === "story" ? (
+                    <div style={{ whiteSpace:'pre-wrap', fontSize:'15px', lineHeight:'1.6', maxHeight:'60vh', overflowY:'auto' }}>{viewingCard.content}</div>
+                  ) : (
+                    <iframe srcDoc={viewingCard.content} style={{ width:'100%', height:'60vh', border:'none', borderRadius:'8px' }} />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showDiary && (
+              <div className="modal-overlay" onClick={() => setShowDiary(false)}>
+                <div className="slide-panel" onClick={e => e.stopPropagation()} style={{ padding:'20px', maxHeight:'90vh' }}>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'12px' }}>
+                    <span style={{ fontSize:'18px', fontWeight:'bold' }}>📖 日常记录</span>
+                    <button onClick={() => setShowDiary(false)} style={{ border:'none', background:'transparent', fontSize:'16px' }}>✕</button>
+                  </div>
+
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'16px' }}>
+                    <button onClick={() => {
+                      const m = calMonth - 1;
+                      if (m < 0) { setCalMonth(11); setCalYear(calYear-1); } else setCalMonth(m);
+                    }} style={{ border:'none', background:'#f0f0f0', padding:'6px 12px', borderRadius:'6px' }}>‹</button>
+                    <span style={{ fontWeight:'500' }}>{calYear}年 {calMonth+1}月</span>
+                    <button onClick={() => {
+                      const m = calMonth + 1;
+                      if (m > 11) { setCalMonth(0); setCalYear(calYear+1); } else setCalMonth(m);
+                    }} style={{ border:'none', background:'#f0f0f0', padding:'6px 12px', borderRadius:'6px' }}>›</button>
+                  </div>
+
+                  <div className="calendar-grid">
+                    {['日','一','二','三','四','五','六'].map(d => <div key={d} style={{ fontSize:'12px', color:'#666' }}>{d}</div>)}
+                    {Array.from({ length: getFirstDayOfMonth(calYear, calMonth) }).map((_, i) => <div key={`empty-${i}`} className="calendar-day empty" />)}
+                    {Array.from({ length: getDaysInMonth(calYear, calMonth) }).map((_, i) => {
+                      const d = i + 1;
+                      const dateStr = formatDate(calYear, calMonth, d);
+                      const dow = new Date(calYear, calMonth, d).getDay();
+                      const isWeekend = dow === 0 || dow === 6;
+                      const hasEntry = data.journal[dateStr] !== undefined;
+                      return (
+                        <div key={dateStr} onClick={() => {
+                          setDiaryDate(dateStr);
+                          setDiaryInput(data.journal[dateStr] || '');
+                        }} className={`calendar-day ${isWeekend ? 'weekend' : ''}`} style={{ position:'relative', cursor:'pointer', background: diaryDate === dateStr ? '#3478f6' : 'transparent', color: diaryDate === dateStr ? '#fff' : (isWeekend ? '#3478f6' : '#333') }}>
+                          {d}
+                          {hasEntry && <div style={{ position:'absolute', bottom:'2px', left:'50%', transform:'translateX(-50%)', width:'4px', height:'4px', borderRadius:'50%', background:'#666' }} />}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ marginTop:'12px' }}>
+                    <div style={{ fontSize:'14px', fontWeight:'500', marginBottom:'8px' }}>{diaryDate}</div>
+                    <textarea value={diaryInput} onChange={e => setDiaryInput(e.target.value)} rows={6} placeholder="写下今天想记的事..." style={{ width:'100%', padding:'10px', border:'1px solid #ddd', borderRadius:'8px', resize:'none', fontSize:'14px', lineHeight:'1.6' }} />
+                    <button onClick={saveJournal} style={{ width:'100%', padding:'10px', border:'none', background:'#3478f6', color:'#fff', borderRadius:'8px', marginTop:'12px', fontWeight:'500' }}>保存今日记录</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      }
+    }
+
+    ReactDOM.render(<ChatApp />, document.getElementById('root'));
+  </script>
+</body>
+</html>
